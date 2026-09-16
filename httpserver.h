@@ -20,6 +20,7 @@
 #pragma once
 
 #include <QHash>
+#include <QHostAddress>
 #include <QObject>
 
 class QTcpServer;
@@ -50,7 +51,8 @@ class HttpServer : public QObject
     Q_OBJECT
 
 public:
-    HttpServer(RemoteController* controller, quint16 port, QObject* parent = nullptr);
+    HttpServer(RemoteController* controller, const QHostAddress& bindAddress, quint16 port,
+               QObject* parent = nullptr);
 
 private:
     struct HttpRequest

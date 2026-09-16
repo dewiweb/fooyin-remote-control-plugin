@@ -21,18 +21,27 @@
 
 #include <QObject>
 
+#include <osc/OscReceivedElements.h>
+
 class QUdpSocket;
+class QHostAddress;
 class RemoteController;
 
 /*!
  * Inbound OSC listener on a UDP socket (oscpack for packet parsing).
+ * Accepts plain messages and bundles (recursively).
  *
  * Accepted addresses:
  *   /fooyin/play /pause /playpause /stop /next /prev /random
  *   /fooyin/nextalbum /prevalbum /mute /volumeup /volumedown
- *   /fooyin/seek   <int ms>
- *   /fooyin/volume <float 0.0-1.0>
- *   /fooyin/status — replies /fooyin/state to the sender (via OscEmitter)
+ *   /fooyin/seek          <ms>          absolute position
+ *   /fooyin/seekforward   <ms>          relative seek
+ *   /fooyin/seekbackward  <ms>          relative seek
+ *   /fooyin/volume        <0.0-1.0>
+ *   /fooyin/playmode      <name>        default|repeatplaylist|repeattrack|...
+ *   /fooyin/playplaylist  <name>
+ *   /fooyin/status — replies with a bundle (state+track+position+volume)
+ *                    sent back to the sender's address/port
  */
 class OscServer : public QObject
 {
@@ -43,6 +52,11 @@ public:
 
 private:
     void onDatagram();
+    void handleMessage(const osc::ReceivedMessage& msg, const QHostAddress& sender,
+                       quint16 senderPort);
+    void handleElement(const osc::ReceivedBundleElement& element, const QHostAddress& sender,
+                       quint16 senderPort);
+    void sendReply(const QHostAddress& host, quint16 port);
 
     RemoteController* m_controller;
     QUdpSocket* m_socket;

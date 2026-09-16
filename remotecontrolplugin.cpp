@@ -36,6 +36,7 @@ void RemoteControlPlugin::initialise(const Fooyin::CorePluginContext& context)
 
     settings->createSetting(u"RemoteControl/HttpEnabled"_s, true);
     settings->createSetting(u"RemoteControl/HttpPort"_s, 8901);
+    settings->createSetting(u"RemoteControl/HttpBind"_s, u"0.0.0.0"_s);
     settings->createSetting(u"RemoteControl/OscInEnabled"_s, true);
     settings->createSetting(u"RemoteControl/OscInPort"_s, 7710);
     settings->createSetting(u"RemoteControl/OscOutEnabled"_s, false);
@@ -46,7 +47,13 @@ void RemoteControlPlugin::initialise(const Fooyin::CorePluginContext& context)
 
     if(settings->value(u"RemoteControl/HttpEnabled"_s).toBool()) {
         const quint16 port = static_cast<quint16>(settings->value(u"RemoteControl/HttpPort"_s).toInt());
-        m_http = new HttpServer(m_controller, port, this);
+        const QString bind = settings->value(u"RemoteControl/HttpBind"_s).toString();
+        QHostAddress bindAddr{bind};
+        if(bindAddr.isNull()) {
+            qWarning() << "[RemoteControl] Invalid HttpBind:" << bind << "- using 0.0.0.0";
+            bindAddr = QHostAddress::Any;
+        }
+        m_http = new HttpServer(m_controller, bindAddr, port, this);
     }
 
     if(settings->value(u"RemoteControl/OscInEnabled"_s).toBool()) {

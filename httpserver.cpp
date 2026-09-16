@@ -23,6 +23,7 @@
 #include "websocketpeer.h"
 
 #include <QCryptographicHash>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QTcpServer>
@@ -48,17 +49,19 @@ QHash<QByteArray, QByteArray> parseQuery(const QByteArray& queryString)
 }
 } // namespace
 
-HttpServer::HttpServer(RemoteController* controller, quint16 port, QObject* parent)
+HttpServer::HttpServer(RemoteController* controller, const QHostAddress& bindAddress, quint16 port,
+                       QObject* parent)
     : QObject{parent}
     , m_controller{controller}
 {
     m_server = new QTcpServer(this);
     connect(m_server, &QTcpServer::newConnection, this, &HttpServer::onNewConnection);
-    if(!m_server->listen(QHostAddress::Any, port)) {
-        qWarning() << "[RemoteControl] HTTP listen failed on port" << port << ":" << m_server->errorString();
+    if(!m_server->listen(bindAddress, port)) {
+        qWarning() << "[RemoteControl] HTTP listen failed on" << bindAddress.toString() << ":" << port
+                   << "-" << m_server->errorString();
         return;
     }
-    qDebug() << "[RemoteControl] HTTP+WS listening on port" << port;
+    qDebug() << "[RemoteControl] HTTP+WS listening on" << bindAddress.toString() << ":" << port;
 }
 
 void HttpServer::onNewConnection()
@@ -162,7 +165,20 @@ void HttpServer::handleRequest(QTcpSocket* socket, const HttpRequest& req)
         }
         return args;
     };
+    auto sendOk = [socket](const QString& error) {
+        if(error.isEmpty()) {
+            sendJson(socket, 200, R"({"ok":true})");
+        } else {
+            sendJson(socket, 400,
+                     QJsonDocument(QJsonObject{{u"ok"_s, false}, {u"error"_s, error}})
+                         .toJson(QJsonDocument::Compact));
+        }
+    };
 
+    if(req.method == "OPTIONS") { // CORS preflight
+        sendJson(socket, 200, QByteArray{});
+        return;
+    }
     if(req.method == "GET" && req.path == "/api/status") {
         sendJson(socket, 200, QJsonDocument(m_controller->statusJson()).toJson(QJsonDocument::Compact));
         return;
@@ -171,29 +187,94 @@ void HttpServer::handleRequest(QTcpSocket* socket, const HttpRequest& req)
         sendJson(socket, 200, QJsonDocument(m_controller->currentTrackJson()).toJson(QJsonDocument::Compact));
         return;
     }
-    if(req.method == "POST" && req.path.startsWith("/api/player/")) {
+    if(req.method == "GET" && req.path == "/api/playlists") {
+        sendJson(socket, 200, QJsonDocument(m_controller->playlistsJson()).toJson(QJsonDocument::Compact));
+        return;
+    }
+    if(req.method == "GET" && req.path == "/api/library/search") {
+        const QString q = QString::fromUtf8(req.query.value("q"));
+        const int limit = QString::fromUtf8(req.query.value("limit", "50")).toInt();
+        sendJson(socket, 200,
+                 QJsonDocument(m_controller->librarySearchJson(q, std::clamp(limit, 1, 500)))
+                     .toJson(QJsonDocument::Compact));
+        return;
+    }
+    if((req.method == "POST" || req.method == "GET") && req.path.startsWith("/api/player/")) {
         const QString cmd = QString::fromUtf8(req.path.mid(qstrlen("/api/player/")));
-        const QString error = m_controller->execute(cmd, argsFrom());
-        if(error.isEmpty()) {
-            sendJson(socket, 200, R"({"ok":true})");
-        } else {
-            sendJson(socket, 400, QByteArray{R"({"ok":false,"error":")"} + error.toUtf8() + R"("})");
-        }
+        sendOk(m_controller->execute(cmd, argsFrom()));
         return;
     }
     if(req.method == "POST" && req.path == "/api/command") {
         const QVariantMap args = argsFrom();
         const QString cmd = args.value(u"cmd"_s).toString();
-        const QString error = m_controller->execute(cmd, args.value(u"args"_s).toMap());
-        if(error.isEmpty()) {
-            sendJson(socket, 200, R"({"ok":true})");
-        } else {
-            sendJson(socket, 400, QByteArray{R"({"ok":false,"error":")"} + error.toUtf8() + R"("})");
+        QVariantMap cmdArgs = args.value(u"args"_s).toMap();
+        // Also accept flat params: {"cmd":"seek","ms":1000}
+        for(auto it = args.cbegin(); it != args.cend(); ++it) {
+            if(it.key() != "cmd"_L1 && it.key() != "args"_L1) {
+                cmdArgs.insert(it.key(), it.value());
+            }
         }
+        sendOk(m_controller->execute(cmd, cmdArgs));
         return;
     }
-    if(req.method == "GET" && (req.path == "/" || req.path == "/api")) {
-        sendJson(socket, 200, QByteArray{R"({"endpoints":["GET /api/status","GET /api/current","POST /api/player/<cmd>","POST /api/player/seek?ms=N","POST /api/player/volume?value=0..1","POST /api/command {\"cmd\":...,\"args\":{...}}","WS /ws"]})"});
+    if(req.method == "GET" && req.path == "/api") {
+        sendJson(socket, 200,
+                 QJsonDocument(QJsonObject{{u"endpoints"_s, QJsonArray::fromStringList({
+                     u"GET /api/status"_s, u"GET /api/current"_s, u"GET /api/playlists"_s,
+                     u"GET /api/library/search?q=&limit="_s,
+                     u"POST /api/player/<cmd>"_s, u"POST /api/command"_s, u"WS /ws"_s})}})
+                     .toJson(QJsonDocument::Compact));
+        return;
+    }
+    if(req.method == "GET" && req.path == "/") {
+        static const QByteArray page{R"HTML(<!DOCTYPE html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>fooyin remote</title><style>
+body{background:#18181c;color:#eee;font-family:sans-serif;max-width:480px;margin:2em auto;padding:0 1em}
+h2{font-size:1em;color:#888;font-weight:normal}
+#track{font-size:1.3em;font-weight:bold}#sub{color:#aaa;margin-bottom:1em}
+#bar{height:8px;background:#333;border-radius:4px;cursor:pointer;margin:1em 0}
+#fill{height:100%;width:0;background:#4a9;border-radius:4px}
+button{background:#2a2a33;color:#eee;border:0;border-radius:6px;padding:.8em 1.2em;font-size:1em;margin:.2em;cursor:pointer}
+button:hover{background:#3a3a45}
+input[type=range]{width:100%}
+#state{color:#4a9}
+</style></head><body>
+<h2>fooyin remote</h2>
+<div id="track">—</div><div id="sub"></div>
+<div id="bar"><div id="fill"></div></div>
+<div><span id="pos">0:00</span> / <span id="dur">0:00</span> — <span id="state">?</span></div>
+<div><button onclick="cmd('prev')">⏮</button><button onclick="cmd('playpause')">⏯</button>
+<button onclick="cmd('stop')">⏹</button><button onclick="cmd('next')">⏭</button>
+<button onclick="cmd('random')">🔀</button></div>
+<div><input type="range" id="vol" min="0" max="100" oninput="vol(this.value)"></div>
+<script>
+const ws=new WebSocket('ws://'+location.host+'/ws');let dur=0,posS=0;
+const fmt=s=>Math.floor(s/60)+':'+String(Math.floor(s%60)).padStart(2,'0');
+function cmd(c){fetch('/api/player/'+c,{method:'POST'})}
+function vol(v){fetch('/api/player/volume?value='+(v/100),{method:'POST'})}
+function render(d){if(d.track&&d.track.title){document.getElementById('track').textContent=d.track.title;
+document.getElementById('sub').textContent=(d.track.artist||'')+' — '+(d.track.album||'');
+dur=(d.track.duration_ms||0)/1000;document.getElementById('dur').textContent=fmt(dur);}
+document.getElementById('state').textContent=d.state;
+document.getElementById('vol').value=Math.round((d.volume||0)*100);}
+ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.event==='hello'){render(m.data);posS=(m.data.position_ms||0)/1000}
+else if(m.event==='state'){document.getElementById('state').textContent=m.data.state}
+else if(m.event==='track'){render({track:m.data,state:document.getElementById('state').textContent,volume:0})}
+else if(m.event==='position'){posS=m.data.seconds} else if(m.event==='volume'){document.getElementById('vol').value=Math.round(m.data.volume*100)}};
+setInterval(()=>{if(document.getElementById('state').textContent==='playing')posS++;
+document.getElementById('pos').textContent=fmt(posS);
+document.getElementById('fill').style.width=dur?Math.min(100,posS/dur*100)+'%':'0'},1000);
+document.getElementById('bar').onclick=e=>{if(!dur)return;
+const r=e.currentTarget.getBoundingClientRect();fetch('/api/player/seek?ms='+Math.round((e.clientX-r.left)/r.width*dur*1000),{method:'POST'})};
+</script></body></html>)HTML"};
+        QByteArray response;
+        response += "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n";
+        response += "Content-Length: " + QByteArray::number(page.size()) + "\r\n";
+        response += "Connection: close\r\n\r\n";
+        response += page;
+        socket->write(response);
+        socket->disconnectFromHost();
         return;
     }
     sendError(socket, 404, "not found");
@@ -217,7 +298,8 @@ void HttpServer::sendJson(QTcpSocket* socket, int code, const QByteArray& payloa
 
 void HttpServer::sendError(QTcpSocket* socket, int code, const QByteArray& message)
 {
-    sendJson(socket, code, QByteArray{R"({"ok":false,"error":")"} + message + R"("})");
+    const QJsonObject body{{u"ok"_s, false}, {u"error"_s, QString::fromUtf8(message)}};
+    sendJson(socket, code, QJsonDocument(body).toJson(QJsonDocument::Compact));
 }
 
 void HttpServer::upgradeToWebSocket(QTcpSocket* socket, const HttpRequest& req)

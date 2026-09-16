@@ -19,7 +19,9 @@
 
 #include "remotecontroller.h"
 
+#include <core/library/musiclibrary.h>
 #include <core/player/playercontroller.h>
+#include <core/playlist/playlisthandler.h>
 #include <core/track.h>
 #include <utils/settings/settingsmanager.h>
 
@@ -36,6 +38,8 @@ constexpr auto VolumeKey = "Engine/OutputVolume"; // core-registered setting
 RemoteController::RemoteController(const Fooyin::CorePluginContext& context, QObject* parent)
     : QObject{parent}
     , m_player{context.playerController}
+    , m_playlists{context.playlistHandler}
+    , m_library{context.library}
     , m_settings{context.settingsManager}
 {
     connect(m_player, &Fooyin::PlayerController::playStateChanged, this,
@@ -62,6 +66,18 @@ QString RemoteController::stateString(Fooyin::Player::PlayState state)
     }
 }
 
+QString RemoteController::playModeString(Fooyin::Playlist::PlayModes mode)
+{
+    QStringList parts;
+    if(mode & Fooyin::Playlist::RepeatPlaylist) parts << u"repeatplaylist"_s;
+    if(mode & Fooyin::Playlist::RepeatAlbum)    parts << u"repeatalbum"_s;
+    if(mode & Fooyin::Playlist::RepeatTrack)    parts << u"repeattrack"_s;
+    if(mode & Fooyin::Playlist::ShuffleAlbums)  parts << u"shufflealbums"_s;
+    if(mode & Fooyin::Playlist::ShuffleTracks)  parts << u"shuffletracks"_s;
+    if(mode & Fooyin::Playlist::Random)         parts << u"random"_s;
+    return parts.isEmpty() ? u"default"_s : parts.join(u'|');
+}
+
 QString RemoteController::execute(const QString& command, const QVariantMap& args)
 {
     const QString cmd = command.toLower();
@@ -80,6 +96,13 @@ QString RemoteController::execute(const QString& command, const QVariantMap& arg
         if(!m_player->currentTrackSeekable()) return u"current track not seekable"_s;
         m_player->seek(static_cast<uint64_t>(ms));
     }
+    else if(cmd == "seekforward"_L1 || cmd == "seekbackward"_L1) {
+        const auto ms = args.value(u"ms"_s, 10000).toLongLong();
+        if(ms <= 0) return u"seek delta requires ms > 0"_s;
+        if(!m_player->currentTrackSeekable()) return u"current track not seekable"_s;
+        if(cmd == "seekforward"_L1) m_player->seekForward(static_cast<uint64_t>(ms));
+        else                        m_player->seekBackward(static_cast<uint64_t>(ms));
+    }
     else if(cmd == "volume"_L1) {
         bool ok = false;
         const double v = args.value(u"value"_s).toDouble(&ok);
@@ -89,13 +112,36 @@ QString RemoteController::execute(const QString& command, const QVariantMap& arg
     else if(cmd == "volumeup"_L1)   setVolume(volume() + 0.05);
     else if(cmd == "volumedown"_L1) setVolume(volume() - 0.05);
     else if(cmd == "mute"_L1)       setVolume(0.0);
+    else if(cmd == "playmode"_L1) {
+        static const QHash<QString, Fooyin::Playlist::PlayModes> modes = {
+            {u"default"_s, Fooyin::Playlist::Default},
+            {u"repeatplaylist"_s, Fooyin::Playlist::RepeatPlaylist},
+            {u"repeatalbum"_s, Fooyin::Playlist::RepeatAlbum},
+            {u"repeattrack"_s, Fooyin::Playlist::RepeatTrack},
+            {u"repeat"_s, Fooyin::Playlist::RepeatPlaylist},
+            {u"shufflealbums"_s, Fooyin::Playlist::ShuffleAlbums},
+            {u"shuffletracks"_s, Fooyin::Playlist::ShuffleTracks},
+            {u"shuffle"_s, Fooyin::Playlist::ShuffleTracks},
+            {u"random"_s, Fooyin::Playlist::Random},
+        };
+        const QString modeName = args.value(u"mode"_s).toString().toLower();
+        const auto it = modes.constFind(modeName);
+        if(it == modes.constEnd()) return u"unknown playmode: "_s + modeName;
+        m_player->setPlayMode(it.value());
+    }
+    else if(cmd == "playplaylist"_L1) {
+        const QString name = args.value(u"name"_s).toString();
+        Fooyin::Playlist* pl = m_playlists->playlistByName(name);
+        if(!pl) return u"no such playlist: "_s + name;
+        m_playlists->changeActivePlaylist(pl);
+        m_player->startPlayback(pl);
+    }
     else return u"unknown command: "_s + command;
     return {};
 }
 
-QJsonObject RemoteController::currentTrackJson() const
+QJsonObject RemoteController::trackJson(const Fooyin::Track& track) const
 {
-    const Fooyin::Track track = m_player->currentTrack();
     if(!track.isValid()) {
         return {};
     }
@@ -112,13 +158,55 @@ QJsonObject RemoteController::currentTrackJson() const
     };
 }
 
+QJsonObject RemoteController::currentTrackJson() const
+{
+    return trackJson(m_player->currentTrack());
+}
+
+QJsonObject RemoteController::playlistsJson() const
+{
+    QJsonArray list;
+    const Fooyin::Playlist* active = m_playlists->activePlaylist();
+    for(const Fooyin::Playlist* pl : m_playlists->playlists()) {
+        list.append(QJsonObject{
+            {u"name"_s, pl->name()},
+            {u"index"_s, pl->index()},
+            {u"tracks"_s, pl->trackCount()},
+            {u"active"_s, pl == active},
+        });
+    }
+    return {{u"playlists"_s, list}};
+}
+
+QJsonObject RemoteController::librarySearchJson(const QString& query, int limit) const
+{
+    QJsonArray list;
+    if(query.isEmpty() || !m_library) {
+        return {{u"tracks"_s, list}};
+    }
+    for(const Fooyin::Track& track : m_library->tracks()) {
+        if(track.title().contains(query, Qt::CaseInsensitive)
+           || track.artist().contains(query, Qt::CaseInsensitive)
+           || track.album().contains(query, Qt::CaseInsensitive)
+           || track.albumArtist().contains(query, Qt::CaseInsensitive)
+           || track.filepath().contains(query, Qt::CaseInsensitive)) {
+            list.append(trackJson(track));
+            if(list.size() >= limit) break;
+        }
+    }
+    return {{u"tracks"_s, list}, {u"count"_s, list.size()}};
+}
+
 QJsonObject RemoteController::statusJson() const
 {
+    const Fooyin::Playlist* active = m_playlists ? m_playlists->activePlaylist() : nullptr;
     return {
         {u"state"_s,    stateString(m_player->playState())},
         {u"position_ms"_s, static_cast<double>(m_player->currentPosition())},
         {u"seekable"_s, m_player->currentTrackSeekable()},
         {u"volume"_s,   volume()},
+        {u"playmode"_s, playModeString(m_player->playMode())},
+        {u"playlist"_s, active ? active->name() : QString{}},
         {u"track"_s,    currentTrackJson()},
     };
 }

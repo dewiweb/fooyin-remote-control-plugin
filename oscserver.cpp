@@ -21,8 +21,10 @@
 
 #include "remotecontroller.h"
 
+#include <QJsonObject>
 #include <QUdpSocket>
 
+#include <osc/OscOutboundPacketStream.h>
 #include <osc/OscReceivedElements.h>
 
 using namespace Qt::StringLiterals;
@@ -44,6 +46,28 @@ QString commandForAddress(const QString& address)
     };
     return map.value(address.toLower());
 }
+
+// Numeric-argument commands: address -> (command, arg name)
+QPair<QString, QString> numericCommandForAddress(const QString& address)
+{
+    static const QHash<QString, QPair<QString, QString>> map = {
+        {u"/fooyin/seek"_s,          {u"seek"_s, u"ms"_s}},
+        {u"/fooyin/seekforward"_s,   {u"seekforward"_s, u"ms"_s}},
+        {u"/fooyin/seekbackward"_s,  {u"seekbackward"_s, u"ms"_s}},
+        {u"/fooyin/volume"_s,        {u"volume"_s, u"value"_s}},
+    };
+    return map.value(address.toLower());
+}
+
+// String-argument commands: address -> (command, arg name)
+QPair<QString, QString> stringCommandForAddress(const QString& address)
+{
+    static const QHash<QString, QPair<QString, QString>> map = {
+        {u"/fooyin/playmode"_s,     {u"playmode"_s, u"mode"_s}},
+        {u"/fooyin/playplaylist"_s, {u"playplaylist"_s, u"name"_s}},
+    };
+    return map.value(address.toLower());
+}
 } // namespace
 
 OscServer::OscServer(RemoteController* controller, quint16 port, QObject* parent)
@@ -59,56 +83,124 @@ OscServer::OscServer(RemoteController* controller, quint16 port, QObject* parent
     qDebug() << "[RemoteControl] OSC listening on UDP port" << port;
 }
 
+void OscServer::sendReply(const QHostAddress& host, quint16 port)
+{
+    // Answer /fooyin/status with a bundle carrying the current state + track.
+    const QJsonObject status = m_controller->statusJson();
+    const QJsonObject track = status.value(u"track"_s).toObject();
+
+    char buffer[2048];
+    osc::OutboundPacketStream stream{buffer, sizeof(buffer)};
+    stream << osc::BeginBundle()
+           << osc::BeginMessage("/fooyin/state")
+           << status.value(u"state"_s).toString().toUtf8().constData() << osc::EndMessage
+           << osc::BeginMessage("/fooyin/track")
+           << track.value(u"title"_s).toString().toUtf8().constData()
+           << track.value(u"artist"_s).toString().toUtf8().constData()
+           << track.value(u"album"_s).toString().toUtf8().constData()
+           << static_cast<osc::int32>(track.value(u"duration_ms"_s).toDouble()) << osc::EndMessage
+           << osc::BeginMessage("/fooyin/position")
+           << static_cast<osc::int32>(status.value(u"position_ms"_s).toDouble() / 1000.0)
+           << osc::EndMessage
+           << osc::BeginMessage("/fooyin/volume")
+           << static_cast<float>(status.value(u"volume"_s).toDouble()) << osc::EndMessage
+           << osc::EndBundle;
+    if(stream.IsReady()) {
+        m_socket->writeDatagram(stream.Data(), static_cast<qint64>(stream.Size()), host, port);
+    }
+}
+
+void OscServer::handleMessage(const osc::ReceivedMessage& msg, const QHostAddress& sender,
+                              quint16 senderPort)
+{
+    const QString address = QString::fromUtf8(msg.AddressPattern()).toLower();
+
+    if(address == "/fooyin/status"_L1) {
+        sendReply(sender, senderPort);
+        return;
+    }
+
+    if(const QString cmd = commandForAddress(address); !cmd.isEmpty()) {
+        if(const QString error = m_controller->execute(cmd); !error.isEmpty()) {
+            qDebug() << "[RemoteControl] OSC" << address << "->" << error;
+        }
+        return;
+    }
+
+    const auto numeric = numericCommandForAddress(address);
+    if(!numeric.first.isEmpty()) {
+        QVariantMap args;
+        for(auto it = msg.ArgumentsBegin(); it != msg.ArgumentsEnd(); ++it) {
+            if(it->IsFloat()) {
+                args.insert(numeric.second, static_cast<double>(it->AsFloatUnchecked()));
+                break;
+            }
+            if(it->IsInt32()) {
+                args.insert(numeric.second, it->AsInt32Unchecked());
+                break;
+            }
+            if(it->IsDouble()) {
+                args.insert(numeric.second, it->AsDoubleUnchecked());
+                break;
+            }
+        }
+        if(const QString error = m_controller->execute(numeric.first, args); !error.isEmpty()) {
+            qDebug() << "[RemoteControl] OSC" << address << "->" << error;
+        }
+        return;
+    }
+
+    const auto stringCmd = stringCommandForAddress(address);
+    if(!stringCmd.first.isEmpty()) {
+        QVariantMap args;
+        for(auto it = msg.ArgumentsBegin(); it != msg.ArgumentsEnd(); ++it) {
+            if(it->IsString()) {
+                args.insert(stringCmd.second, QString::fromUtf8(it->AsStringUnchecked()));
+                break;
+            }
+        }
+        if(const QString error = m_controller->execute(stringCmd.first, args); !error.isEmpty()) {
+            qDebug() << "[RemoteControl] OSC" << address << "->" << error;
+        }
+        return;
+    }
+
+    qDebug() << "[RemoteControl] OSC unhandled address:" << address;
+}
+
+void OscServer::handleElement(const osc::ReceivedBundleElement& element, const QHostAddress& sender,
+                              quint16 senderPort)
+{
+    if(element.IsMessage()) {
+        handleMessage(osc::ReceivedMessage{element}, sender, senderPort);
+    } else if(element.IsBundle()) {
+        const osc::ReceivedBundle bundle{element};
+        for(auto it = bundle.ElementsBegin(); it != bundle.ElementsEnd(); ++it) {
+            handleElement(*it, sender, senderPort);
+        }
+    }
+}
+
 void OscServer::onDatagram()
 {
     while(m_socket->hasPendingDatagrams()) {
         QByteArray datagram;
         datagram.resize(static_cast<int>(m_socket->pendingDatagramSize()));
-        m_socket->readDatagram(datagram.data(), datagram.size());
+        QHostAddress sender;
+        quint16 senderPort = 0;
+        m_socket->readDatagram(datagram.data(), datagram.size(), &sender, &senderPort);
 
         try {
             const osc::ReceivedPacket packet{datagram.constData(),
                                              static_cast<osc::int32>(datagram.size())};
-            if(!packet.IsMessage()) {
-                continue; // bundles ignored — control messages are plain packets
-            }
-            const osc::ReceivedMessage msg{packet};
-            const QString address = QString::fromUtf8(msg.AddressPattern());
-
-            if(const QString cmd = commandForAddress(address); !cmd.isEmpty()) {
-                if(const QString error = m_controller->execute(cmd); !error.isEmpty()) {
-                    qDebug() << "[RemoteControl] OSC" << address << "->" << error;
+            if(packet.IsMessage()) {
+                handleMessage(osc::ReceivedMessage{packet}, sender, senderPort);
+            } else if(packet.IsBundle()) {
+                const osc::ReceivedBundle bundle{packet};
+                for(auto it = bundle.ElementsBegin(); it != bundle.ElementsEnd(); ++it) {
+                    handleElement(*it, sender, senderPort);
                 }
-                continue;
             }
-
-            if(address == "/fooyin/seek"_L1 || address == "/fooyin/volume"_L1) {
-                QVariantMap args;
-                for(auto it = msg.ArgumentsBegin(); it != msg.ArgumentsEnd(); ++it) {
-                    if(it->IsFloat()) {
-                        args.insert(address == "/fooyin/seek"_L1 ? u"ms"_s : u"value"_s,
-                                    static_cast<double>(it->AsFloatUnchecked()));
-                        break;
-                    }
-                    if(it->IsInt32()) {
-                        args.insert(address == "/fooyin/seek"_L1 ? u"ms"_s : u"value"_s,
-                                    it->AsInt32Unchecked());
-                        break;
-                    }
-                    if(it->IsDouble()) {
-                        args.insert(address == "/fooyin/seek"_L1 ? u"ms"_s : u"value"_s,
-                                    it->AsDoubleUnchecked());
-                        break;
-                    }
-                }
-                const QString cmd = address == "/fooyin/seek"_L1 ? u"seek"_s : u"volume"_s;
-                if(const QString error = m_controller->execute(cmd, args); !error.isEmpty()) {
-                    qDebug() << "[RemoteControl] OSC" << address << "->" << error;
-                }
-                continue;
-            }
-
-            qDebug() << "[RemoteControl] OSC unhandled address:" << address;
         } catch(const osc::Exception& e) {
             qWarning() << "[RemoteControl] OSC parse error:" << e.what();
         }

@@ -27,11 +27,17 @@
 
 /*!
  * Shared command dispatcher: HTTP and OSC both translate their requests into
- * commands executed here against PlayerController / SettingsManager, and
- * player events are re-emitted as `event()` for WS/OSC broadcast.
+ * commands executed here against PlayerController / PlaylistHandler /
+ * SettingsManager, and player events are re-emitted as `event()` for
+ * WS/OSC broadcast.
  *
  * Commands: play, pause, playpause, stop, next, prev, random, nextalbum,
- * prevalbum, seek <ms:int>, volume <0.0-1.0:float>, mute.
+ * prevalbum, mute, volumeup, volumedown,
+ *           seek <ms:int>, seekforward/seekbackward <ms:int>,
+ *           volume <0.0-1.0:float>,
+ *           playmode <name:str>   (default|repeatplaylist|repeatalbum|
+ *                                  repeattrack|shufflealbums|shuffletracks|random)
+ *           playplaylist <name:str>
  */
 class RemoteController : public QObject
 {
@@ -47,6 +53,10 @@ public:
     QJsonObject statusJson() const;
     /*! Current track metadata as JSON (empty object when nothing plays). */
     QJsonObject currentTrackJson() const;
+    /*! All playlists (name, index, track count, active flag). */
+    QJsonObject playlistsJson() const;
+    /*! Metadata of the tracks whose title/artist/album/path contain @p query. */
+    QJsonObject librarySearchJson(const QString& query, int limit = 50) const;
 
     double volume() const;
     void setVolume(double volume);
@@ -57,7 +67,11 @@ Q_SIGNALS:
 
 private:
     static QString stateString(Fooyin::Player::PlayState state);
+    static QString playModeString(Fooyin::Playlist::PlayModes mode);
+    QJsonObject trackJson(const Fooyin::Track& track) const;
 
     Fooyin::PlayerController* m_player{nullptr};
+    Fooyin::PlaylistHandler* m_playlists{nullptr};
+    Fooyin::MusicLibrary* m_library{nullptr};
     Fooyin::SettingsManager* m_settings{nullptr};
 };
