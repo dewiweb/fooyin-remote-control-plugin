@@ -19,7 +19,16 @@
 
 #include "websocketpeer.h"
 
+#include "remotelogging.h"
+
 #include <QTcpSocket>
+
+namespace {
+// Network-input caps: a peer may not buffer more than this in a single frame
+// or a reassembled message. Exceeding peers are dropped.
+constexpr quint64 MaxFramePayload   = 1024 * 1024;
+constexpr quint64 MaxMessagePayload = 4 * 1024 * 1024;
+} // namespace
 
 WebSocketPeer::WebSocketPeer(QTcpSocket* socket, QObject* parent)
     : QObject{parent}
@@ -90,6 +99,12 @@ void WebSocketPeer::onReadyRead()
             }
             headerSize = 10;
         }
+        if(len > MaxFramePayload) {
+            qCWarning(lcRemoteControl) << "[RemoteControl] WS frame too large (" << len << ")- closing";
+            sendFrame(0x8, {});
+            m_socket->disconnectFromHost();
+            return;
+        }
         if(masked) {
             headerSize += 4;
         }
@@ -121,6 +136,12 @@ void WebSocketPeer::onReadyRead()
             case 0x2: { // binary
                 if(opcode != 0x0) {
                     m_fragmentOpcode = opcode;
+                }
+                if(static_cast<quint64>(m_fragmented.size() + payload.size()) > MaxMessagePayload) {
+                    qCWarning(lcRemoteControl) << "[RemoteControl] WS message too large - closing";
+                    sendFrame(0x8, {});
+                    m_socket->disconnectFromHost();
+                    return;
                 }
                 m_fragmented += payload;
                 if(fin) {

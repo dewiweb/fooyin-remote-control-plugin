@@ -19,6 +19,8 @@
 
 #include "httpserver.h"
 
+#include "remotelogging.h"
+
 #include "remotecontroller.h"
 #include "websocketpeer.h"
 
@@ -28,12 +30,14 @@
 #include <QJsonObject>
 #include <QTcpServer>
 #include <QTcpSocket>
+#include <QTimer>
 #include <QUrl>
 
 using namespace Qt::StringLiterals;
 
 namespace {
 constexpr int MaxRequestSize = 64 * 1024;
+constexpr int IdleTimeoutMs  = 30000;
 
 QHash<QByteArray, QByteArray> parseQuery(const QByteArray& queryString)
 {
@@ -43,7 +47,11 @@ QHash<QByteArray, QByteArray> parseQuery(const QByteArray& queryString)
         const qsizetype eq = pair.indexOf('=');
         const QByteArray k = eq < 0 ? pair : pair.left(eq);
         const QByteArray v = eq < 0 ? QByteArray{} : pair.mid(eq + 1);
-        out[QByteArray::fromPercentEncoding(k)] = QByteArray::fromPercentEncoding(v);
+        QByteArray key = k;
+        QByteArray value = v;
+        key.replace('+', ' ');
+        value.replace('+', ' ');
+        out[QByteArray::fromPercentEncoding(key)] = QByteArray::fromPercentEncoding(value);
     }
     return out;
 }
@@ -57,20 +65,27 @@ HttpServer::HttpServer(RemoteController* controller, const QHostAddress& bindAdd
     m_server = new QTcpServer(this);
     connect(m_server, &QTcpServer::newConnection, this, &HttpServer::onNewConnection);
     if(!m_server->listen(bindAddress, port)) {
-        qWarning() << "[RemoteControl] HTTP listen failed on" << bindAddress.toString() << ":" << port
+        qCWarning(lcRemoteControl) << "[RemoteControl] HTTP listen failed on" << bindAddress.toString() << ":" << port
                    << "-" << m_server->errorString();
         return;
     }
-    qDebug() << "[RemoteControl] HTTP+WS listening on" << bindAddress.toString() << ":" << port;
+    qCDebug(lcRemoteControl) << "[RemoteControl] HTTP+WS listening on" << bindAddress.toString() << ":" << port;
 }
 
 void HttpServer::onNewConnection()
 {
     while(QTcpSocket* socket = m_server->nextPendingConnection()) {
         m_pending[socket] = {};
+        auto* idleTimer = new QTimer(socket);
+        idleTimer->setSingleShot(true);
+        idleTimer->setInterval(IdleTimeoutMs);
+        connect(idleTimer, &QTimer::timeout, socket, [socket]() { socket->disconnectFromHost(); });
+        idleTimer->start();
+        m_idleTimers[socket] = idleTimer;
         connect(socket, &QTcpSocket::readyRead, this, [this, socket]() { onSocketReadyRead(socket); });
         connect(socket, &QTcpSocket::disconnected, this, [this, socket]() {
             m_pending.remove(socket);
+            m_idleTimers.remove(socket);
             socket->deleteLater();
         });
     }
@@ -78,6 +93,9 @@ void HttpServer::onNewConnection()
 
 void HttpServer::onSocketReadyRead(QTcpSocket* socket)
 {
+    if(QTimer* timer = m_idleTimers.value(socket)) {
+        timer->start(); // restart the idle countdown
+    }
     QByteArray& buf = m_pending[socket];
     buf += socket->readAll();
     if(buf.size() > MaxRequestSize) {
@@ -95,7 +113,7 @@ void HttpServer::onSocketReadyRead(QTcpSocket* socket)
     int contentLength = 0;
     for(const QByteArray& line : headersBlock.split('\n')) {
         const QByteArray l = line.trimmed();
-        if(l.startsWith("Content-Length:")) {
+        if(l.toLower().startsWith("content-length:")) {
             contentLength = l.mid(15).trimmed().toInt();
         }
     }
@@ -176,7 +194,10 @@ void HttpServer::handleRequest(QTcpSocket* socket, const HttpRequest& req)
     };
 
     if(req.method == "OPTIONS") { // CORS preflight
-        sendJson(socket, 200, QByteArray{});
+        sendJson(socket, 200, QByteArray{},
+                 "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
+                 "Access-Control-Allow-Headers: Content-Type\r\n"
+                 "Access-Control-Max-Age: 86400\r\n");
         return;
     }
     if(req.method == "GET" && req.path == "/api/status") {
@@ -254,13 +275,13 @@ const fmt=s=>Math.floor(s/60)+':'+String(Math.floor(s%60)).padStart(2,'0');
 function cmd(c){fetch('/api/player/'+c,{method:'POST'})}
 function vol(v){fetch('/api/player/volume?value='+(v/100),{method:'POST'})}
 function render(d){if(d.track&&d.track.title){document.getElementById('track').textContent=d.track.title;
-document.getElementById('sub').textContent=(d.track.artist||'')+' — '+(d.track.album||'');
+document.getElementById('sub').textContent=[d.track.artist,d.track.album].filter(Boolean).join(' — ');
 dur=(d.track.duration_ms||0)/1000;document.getElementById('dur').textContent=fmt(dur);}
 document.getElementById('state').textContent=d.state;
-document.getElementById('vol').value=Math.round((d.volume||0)*100);}
+if(d.volume!==undefined)document.getElementById('vol').value=Math.round(d.volume*100);}
 ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.event==='hello'){render(m.data);posS=(m.data.position_ms||0)/1000}
 else if(m.event==='state'){document.getElementById('state').textContent=m.data.state}
-else if(m.event==='track'){render({track:m.data,state:document.getElementById('state').textContent,volume:0})}
+else if(m.event==='track'){render({track:m.data,state:document.getElementById('state').textContent})}
 else if(m.event==='position'){posS=m.data.seconds} else if(m.event==='volume'){document.getElementById('vol').value=Math.round(m.data.volume*100)}};
 setInterval(()=>{if(document.getElementById('state').textContent==='playing')posS++;
 document.getElementById('pos').textContent=fmt(posS);
@@ -280,7 +301,7 @@ const r=e.currentTarget.getBoundingClientRect();fetch('/api/player/seek?ms='+Mat
     sendError(socket, 404, "not found");
 }
 
-void HttpServer::sendJson(QTcpSocket* socket, int code, const QByteArray& payload)
+void HttpServer::sendJson(QTcpSocket* socket, int code, const QByteArray& payload, const QByteArray& extraHeaders)
 {
     static const QHash<int, QByteArray> reasons = {
         {200, "OK"}, {400, "Bad Request"}, {404, "Not Found"}, {413, "Payload Too Large"},
@@ -289,6 +310,7 @@ void HttpServer::sendJson(QTcpSocket* socket, int code, const QByteArray& payloa
     response += "HTTP/1.1 " + QByteArray::number(code) + " " + reasons.value(code, "?") + "\r\n";
     response += "Content-Type: application/json\r\n";
     response += "Access-Control-Allow-Origin: *\r\n";
+    response += extraHeaders;
     response += "Content-Length: " + QByteArray::number(payload.size()) + "\r\n";
     response += "Connection: close\r\n\r\n";
     response += payload;
@@ -321,6 +343,10 @@ void HttpServer::upgradeToWebSocket(QTcpSocket* socket, const HttpRequest& req)
 
     // The socket keeps its connected lifetime but is re-parented to the peer.
     disconnect(socket, nullptr, this, nullptr);
+    if(QTimer* timer = m_idleTimers.take(socket)) {
+        timer->stop();
+        timer->deleteLater();
+    }
     auto* peer = new WebSocketPeer(socket, this);
     m_wsPeers.append(peer);
 

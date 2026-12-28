@@ -25,6 +25,7 @@
 
 class QTcpServer;
 class QTcpSocket;
+class QTimer;
 class RemoteController;
 class WebSocketPeer;
 
@@ -68,12 +69,14 @@ private:
     void onSocketReadyRead(QTcpSocket* socket);
     void handleRequest(QTcpSocket* socket, const HttpRequest& req);
     void upgradeToWebSocket(QTcpSocket* socket, const HttpRequest& req);
-    static void sendJson(QTcpSocket* socket, int code, const QByteArray& payload);
+    static void sendJson(QTcpSocket* socket, int code, const QByteArray& payload,
+                         const QByteArray& extraHeaders = {});
     static void sendError(QTcpSocket* socket, int code, const QByteArray& message);
     static HttpRequest parseRequest(const QByteArray& raw, bool* ok);
 
     RemoteController* m_controller;
     QTcpServer* m_server;
     QHash<QTcpSocket*, QByteArray> m_pending; // partial request buffers
+    QHash<QTcpSocket*, QTimer*> m_idleTimers; // per-connection idle timeout
     QList<WebSocketPeer*> m_wsPeers;
 };
