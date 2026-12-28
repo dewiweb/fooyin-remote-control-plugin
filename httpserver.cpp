@@ -314,7 +314,9 @@ button.on{background:var(--accent);color:#111}
 #vol{width:110px}
 #tabs{display:flex;gap:.3em;padding:.4em 1em 0;background:var(--panel)}
 #tabs button{border-radius:6px 6px 0 0;padding:.5em 1.2em}
-#tabs button.on{background:var(--bg)}
+#tabs button.on{background:var(--bg);color:var(--fg);box-shadow:inset 0 -2px 0 var(--accent)}
+.tbtn{width:2.5em;height:2.5em;padding:0;display:inline-flex;align-items:center;justify-content:center;flex:none}
+.tbtn svg{width:1.25em;height:1.25em;display:block}
 #main{flex:1;overflow:hidden;display:flex;flex-direction:column;padding:0 1em 1em}
 .page{flex:1;overflow-y:auto;display:none}
 .page.on{display:block}
@@ -326,7 +328,7 @@ button.on{background:var(--accent);color:#111}
 .row{padding:.35em .5em;border-radius:4px;cursor:pointer;font-size:.92em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .row:hover{background:var(--panel2)}
 .row.sel{background:#345;color:#fff}
-.row.playing{color:var(--accent);font-weight:bold}
+.row.playing,.prow.playing{color:var(--accent);font-weight:bold}
 .row .dim{color:var(--dim);font-size:.85em}
 .row .idx{display:inline-block;width:2.2em;color:var(--dim);font-size:.8em}
 .plistrow{display:flex;align-items:center;gap:.4em}
@@ -349,11 +351,11 @@ a.act{color:var(--accent);cursor:pointer;font-size:.85em;margin-left:.5em;text-d
     <div id="times"><span id="pos">0:00</span> / <span id="dur">0:00</span> — <span id="state">?</span></div>
   </div>
   <div id="ctrl">
-    <button onclick="cmd('prev')" title="Précédent">⏮</button>
-    <button onclick="cmd('playpause')" title="Lecture/Pause">⏯</button>
-    <button onclick="cmd('stop')" title="Stop">⏹</button>
-    <button onclick="cmd('next')" title="Suivant">⏭</button>
-    <button onclick="cmd('random')" title="Aléatoire">🔀</button>
+    <button class="tbtn" onclick="cmd('prev')" title="Précédent"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h2.5v14H6z"/><path d="M20 5v14L9.5 12z"/></svg></button>
+    <button class="tbtn" id="btn-pp" onclick="cmd('playpause')" title="Lecture/Pause"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg></button>
+    <button class="tbtn" onclick="cmd('stop')" title="Stop"><svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg></button>
+    <button class="tbtn" onclick="cmd('next')" title="Suivant"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M4 5v14l11-7z"/><path d="M15.5 5h2.5v14h-2.5z"/></svg></button>
+    <button class="tbtn" id="btn-rnd" onclick="cmd('random')" title="Aléatoire"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg></button>
     <input type="range" id="vol" min="0" max="100">
   </div>
 </div>
@@ -392,6 +394,10 @@ function api(cmdName,args){fetch('/api/command',{method:'POST',headers:{'Content
 body:JSON.stringify(Object.assign({cmd:cmdName},args||{}))})}
 document.getElementById('vol').oninput=e=>{fetch('/api/player/volume?value='+(e.target.value/100),{method:'POST'})};
 
+const ICO_PLAY='<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>';
+const ICO_PAUSE='<svg viewBox="0 0 24 24" fill="currentColor"><path d="M6.5 5h4v14h-4zM13.5 5h4v14h-4z"/></svg>';
+function setState(st){document.getElementById('state').textContent=st;
+ document.getElementById('btn-pp').innerHTML=(st==='playing')?ICO_PAUSE:ICO_PLAY}
 function render(d){
  if(d.track&&d.track.title){document.getElementById('track').textContent=d.track.title;
  document.getElementById('sub').textContent=[d.track.artist,d.track.album].filter(Boolean).join(' — ');
@@ -399,12 +405,12 @@ function render(d){
  curPath=d.track.path||'';
  document.getElementById('art').src=curPath?('/api/artwork?path='+encodeURIComponent(curPath)):'';
  }
- if(d.state)document.getElementById('state').textContent=d.state;
+ if(d.state)setState(d.state);
  if(d.volume!==undefined){vol=d.volume;document.getElementById('vol').value=Math.round(d.volume*100)}
 }
 ws.onmessage=e=>{const m=JSON.parse(e.data);
  if(m.event==='hello'){render(m.data);posS=(m.data.position_ms||0)/1000}
- else if(m.event==='state'){document.getElementById('state').textContent=m.data.state}
+ else if(m.event==='state'){setState(m.data.state)}
  else if(m.event==='track'){render({track:m.data});markPlaying()}
  else if(m.event==='position'){posS=m.data.seconds}
  else if(m.event==='volume'){vol=m.data.volume;document.getElementById('vol').value=Math.round(m.data.volume*100)}
@@ -448,7 +454,7 @@ async function plMore(){
  const list=document.getElementById('pllist');
  for(const t of d.tracks){
   const div=document.createElement('div');
-  div.className='prow'+(t.playing?' playing':'');div.dataset.index=t.index;
+  div.className='prow'+(t.playing?' playing':'');div.dataset.index=t.index;div.dataset.path=t.path||'';
   div.innerHTML='<span class="idx">'+(t.index+1)+'</span><span class="t">'+esc(t.title)+'</span>'+
   '<span class="dim">'+esc(t.artist||'')+'</span><span class="dim">'+fmt((t.duration_ms||0)/1000)+'</span>';
   div.onclick=()=>api('playindex',{playlist:plSel,index:t.index});
@@ -459,8 +465,7 @@ async function plMore(){
 new IntersectionObserver(es=>{if(es[0].isIntersecting)plMore()},{root:document.getElementById('page-pl')}).observe(document.getElementById('sentinel'));
 function markPlaying(){
  document.querySelectorAll('#pllist .prow').forEach(r=>{
-  const t=r.querySelector('.t');
-  r.classList.toggle('playing',t&&t.textContent===document.getElementById('track').textContent);
+  r.classList.toggle('playing',!!curPath&&r.dataset.path===curPath);
  });
 }
 
