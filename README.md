@@ -2,6 +2,8 @@
 
 Headless fooyin plugin exposing playback control over HTTP REST + WebSocket and OSC (in/out).
 
+![Library browser](docs/screenshot-library.png)
+
 ## Web UI
 
 `GET /` serves a self-contained control page. Open `http://<host>:8901/` in a browser.
@@ -10,6 +12,8 @@ Headless fooyin plugin exposing playback control over HTTP REST + WebSocket and 
   in real time over WebSocket
 - **Playlist tab**: per-playlist track list (infinite scroll, paginated by 200),
   click a track to play it, the playing track is highlighted
+
+![Playlist tab](docs/screenshot-playlist.png)
 - **Bibliothèque tab**: miller-columns library browser (artists → albums → tracks)
   with an artist filter; clicking a track plays its album (see `playalbum` above),
   `+file` enqueues the album to the selected playlist instead

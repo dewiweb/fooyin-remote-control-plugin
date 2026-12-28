@@ -1,0 +1,106 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+jobs:
+  # ─── Linux ──────────────────────────────────────────────────────────────
+  # The plugin is Qt-only, so Windows/macOS builds are expected to work —
+  # they are simply not wired here yet (copy the matrix from
+  # fooyin-album-mosaic-plugin if ever needed).
+  build-linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt update
+          sudo apt install -y \
+            g++ git cmake pkg-config ninja-build libglu1-mesa-dev libxkbcommon-dev zlib1g-dev \
+            libasound2-dev libtag1-dev libicu-dev libpipewire-0.3-dev libpulse-dev \
+            qt6-base-dev libqt6sql6-sqlite libqt6svg6-dev qt6-tools-dev qt6-tools-dev-tools qt6-l10n-tools \
+            libavcodec-dev libavformat-dev libavutil-dev libavdevice-dev libswresample-dev \
+            libsndfile1-dev libarchive-dev patchelf
+
+      - name: Cache Fooyin build
+        id: cache-fooyin
+        uses: actions/cache@v4
+        with:
+          path: ~/fooyin-dev
+          key: fooyin-0.16.2-ubuntu2404-${{ runner.os }}
+
+      - name: Clone and build Fooyin
+        if: steps.cache-fooyin.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 --branch v0.16.2 https://github.com/fooyin/fooyin.git /tmp/fooyin
+          cd /tmp/fooyin
+          git submodule update --init --recursive
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=$HOME/fooyin-dev \
+            -DINSTALL_HEADERS=ON \
+            -DBUILD_PLUGINS=OFF
+          cmake --build build
+          cmake --install build
+
+      - name: Build plugin
+        run: |
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$HOME/fooyin-dev"
+          cmake --build build
+
+      - name: Patch RUNPATH
+        run: |
+          patchelf --set-rpath '$ORIGIN/../lib/fooyin' build/fyplugin_remotecontrolplugin.so || true
+
+      - name: Verify plugin ABI
+        run: |
+          if ! strings build/fyplugin_remotecontrolplugin.so | grep -F "org.fooyin.fooyin.plugin/2"; then
+            echo "Plugin was not built with the fooyin 0.16.x IID" >&2
+            exit 1
+          fi
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: plugin-linux
+          path: build/fyplugin_remotecontrolplugin.so
+
+  # ─── Release ───────────────────────────────────────────────────────────
+  create-release:
+    needs: [build-linux]
+    runs-on: ubuntu-latest
+    if: always() && startsWith(github.ref, 'refs/tags/')
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Prepare release files
+        run: |
+          mkdir -p release-assets
+          if [ -f artifacts/plugin-linux/fyplugin_remotecontrolplugin.so ]; then
+            cp artifacts/plugin-linux/fyplugin_remotecontrolplugin.so release-assets/fyplugin_remotecontrolplugin-linux-x86_64-fooyin0.16.so
+          fi
+          ls -la release-assets/ || echo "No artifacts found"
+
+      - name: Create or update release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: ${{ github.ref_name }}
+          generate_release_notes: true
+          files: release-assets/*
+          fail_on_unmatched_files: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
