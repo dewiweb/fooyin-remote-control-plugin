@@ -21,19 +21,27 @@
 
 #include <core/plugins/coreplugin.h>
 #include <core/plugins/plugin.h>
+#include <gui/plugins/guiplugin.h>
 
 #include <QObject>
+
+class QTimer;
 
 class RemoteController;
 class HttpServer;
 class OscServer;
 class OscEmitter;
 
+namespace Fooyin {
+class SettingsManager;
+}
+
 /*!
  * Remote Control plugin: exposes fooyin playback control over HTTP REST +
- * WebSocket and OSC (in/out). A CorePlugin — no widgets.
+ * WebSocket and OSC (in/out). CorePlugin for the servers, GuiPlugin only to
+ * register the settings page — no widgets.
  */
-class RemoteControlPlugin : public QObject, public Fooyin::Plugin, public Fooyin::CorePlugin
+class RemoteControlPlugin : public QObject, public Fooyin::Plugin, public Fooyin::CorePlugin, public Fooyin::GuiPlugin
 {
     Q_OBJECT
 #ifdef FOOYIN_PLUGIN_IID
@@ -43,12 +51,19 @@ class RemoteControlPlugin : public QObject, public Fooyin::Plugin, public Fooyin
 #endif
     Q_INTERFACES(Fooyin::Plugin)
     Q_INTERFACES(Fooyin::CorePlugin)
+    Q_INTERFACES(Fooyin::GuiPlugin)
 
 public:
     void initialise(const Fooyin::CorePluginContext& context) override;
+    void initialise(const Fooyin::GuiPluginContext& context) override;
     void shutdown() override;
 
 private:
+    void applySettings();
+    void scheduleReconfigure();
+
+    Fooyin::SettingsManager* m_settings{nullptr};
+    QTimer* m_reconfigureTimer{nullptr};
     RemoteController* m_controller{nullptr};
     HttpServer* m_http{nullptr};
     OscServer* m_oscIn{nullptr};

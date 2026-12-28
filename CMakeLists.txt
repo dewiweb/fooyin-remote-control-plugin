@@ -11,7 +11,7 @@ project(
 set(CMAKE_AUTOMOC ON)
 
 find_package(Fooyin)
-find_package(Qt6 REQUIRED COMPONENTS Network)
+find_package(Qt6 REQUIRED COMPONENTS Network Widgets)
 
 # Vendored oscpack (MIT) — only the OSC packet codecs are needed; transport
 # goes through QUdpSocket so the ip/ platform layer is skipped.
@@ -24,7 +24,7 @@ set(OSCPACK_SOURCES
 
 create_fooyin_plugin(
     remotecontrolplugin
-    DEPENDS Fooyin::Core Fooyin::Utils Qt6::Network
+    DEPENDS Fooyin::Core Fooyin::Utils Fooyin::Gui Qt6::Network Qt6::Widgets
     SOURCES remotecontrolplugin.cpp
             remotecontrolplugin.h
             remotelogging.h
@@ -38,6 +38,8 @@ create_fooyin_plugin(
             oscserver.h
             oscemitter.cpp
             oscemitter.h
+            settings/remotecontrolpage.cpp
+            settings/remotecontrolpage.h
             ${OSCPACK_SOURCES}
 )
 
