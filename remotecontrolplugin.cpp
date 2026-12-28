@@ -19,6 +19,8 @@
 
 #include "remotecontrolplugin.h"
 
+#include "remotelogging.h"
+
 #include "httpserver.h"
 #include "oscemitter.h"
 #include "oscserver.h"
@@ -29,6 +31,8 @@
 #include <QDebug>
 
 using namespace Qt::StringLiterals;
+
+Q_LOGGING_CATEGORY(lcRemoteControl, "fy.remotecontrol", QtInfoMsg)
 
 void RemoteControlPlugin::initialise(const Fooyin::CorePluginContext& context)
 {
@@ -50,7 +54,7 @@ void RemoteControlPlugin::initialise(const Fooyin::CorePluginContext& context)
         const QString bind = settings->value(u"RemoteControl/HttpBind"_s).toString();
         QHostAddress bindAddr{bind};
         if(bindAddr.isNull()) {
-            qWarning() << "[RemoteControl] Invalid HttpBind:" << bind << "- using 0.0.0.0";
+            qCWarning(lcRemoteControl) << "[RemoteControl] Invalid HttpBind:" << bind << "- using 0.0.0.0";
             bindAddr = QHostAddress::Any;
         }
         m_http = new HttpServer(m_controller, bindAddr, port, this);

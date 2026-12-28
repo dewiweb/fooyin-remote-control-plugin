@@ -19,6 +19,8 @@
 
 #include "oscserver.h"
 
+#include "remotelogging.h"
+
 #include "remotecontroller.h"
 
 #include <QJsonObject>
@@ -77,10 +79,10 @@ OscServer::OscServer(RemoteController* controller, quint16 port, QObject* parent
     m_socket = new QUdpSocket(this);
     connect(m_socket, &QUdpSocket::readyRead, this, &OscServer::onDatagram);
     if(!m_socket->bind(QHostAddress::Any, port)) {
-        qWarning() << "[RemoteControl] OSC bind failed on port" << port << ":" << m_socket->errorString();
+        qCWarning(lcRemoteControl) << "[RemoteControl] OSC bind failed on port" << port << ":" << m_socket->errorString();
         return;
     }
-    qDebug() << "[RemoteControl] OSC listening on UDP port" << port;
+    qCDebug(lcRemoteControl) << "[RemoteControl] OSC listening on UDP port" << port;
 }
 
 void OscServer::sendReply(const QHostAddress& host, quint16 port)
@@ -122,7 +124,7 @@ void OscServer::handleMessage(const osc::ReceivedMessage& msg, const QHostAddres
 
     if(const QString cmd = commandForAddress(address); !cmd.isEmpty()) {
         if(const QString error = m_controller->execute(cmd); !error.isEmpty()) {
-            qDebug() << "[RemoteControl] OSC" << address << "->" << error;
+            qCDebug(lcRemoteControl) << "[RemoteControl] OSC" << address << "->" << error;
         }
         return;
     }
@@ -145,7 +147,7 @@ void OscServer::handleMessage(const osc::ReceivedMessage& msg, const QHostAddres
             }
         }
         if(const QString error = m_controller->execute(numeric.first, args); !error.isEmpty()) {
-            qDebug() << "[RemoteControl] OSC" << address << "->" << error;
+            qCDebug(lcRemoteControl) << "[RemoteControl] OSC" << address << "->" << error;
         }
         return;
     }
@@ -160,12 +162,12 @@ void OscServer::handleMessage(const osc::ReceivedMessage& msg, const QHostAddres
             }
         }
         if(const QString error = m_controller->execute(stringCmd.first, args); !error.isEmpty()) {
-            qDebug() << "[RemoteControl] OSC" << address << "->" << error;
+            qCDebug(lcRemoteControl) << "[RemoteControl] OSC" << address << "->" << error;
         }
         return;
     }
 
-    qDebug() << "[RemoteControl] OSC unhandled address:" << address;
+    qCDebug(lcRemoteControl) << "[RemoteControl] OSC unhandled address:" << address;
 }
 
 void OscServer::handleElement(const osc::ReceivedBundleElement& element, const QHostAddress& sender,
@@ -202,7 +204,7 @@ void OscServer::onDatagram()
                 }
             }
         } catch(const osc::Exception& e) {
-            qWarning() << "[RemoteControl] OSC parse error:" << e.what();
+            qCWarning(lcRemoteControl) << "[RemoteControl] OSC parse error:" << e.what();
         }
     }
 }

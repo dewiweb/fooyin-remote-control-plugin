@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.14)
 
 project(
     remotecontrolplugin
-    VERSION 0.1.0
+    VERSION 0.2.0
     DESCRIPTION "HTTP + WebSocket + OSC remote control plugin for Fooyin"
     HOMEPAGE_URL "https://github.com/dewiweb/fooyin-remote-control-plugin"
     LANGUAGES CXX
@@ -27,6 +27,7 @@ create_fooyin_plugin(
     DEPENDS Fooyin::Core Fooyin::Utils Qt6::Network
     SOURCES remotecontrolplugin.cpp
             remotecontrolplugin.h
+            remotelogging.h
             remotecontroller.cpp
             remotecontroller.h
             httpserver.cpp
@@ -41,3 +42,6 @@ create_fooyin_plugin(
 )
 
 target_include_directories(remotecontrolplugin PRIVATE ${OSCPACK_DIR})
+
+# Vendored code: not ours to fix — keep strict project warnings off it.
+set_source_files_properties(${OSCPACK_SOURCES} PROPERTIES COMPILE_OPTIONS "-w")

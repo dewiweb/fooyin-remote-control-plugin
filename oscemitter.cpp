@@ -19,6 +19,8 @@
 
 #include "oscemitter.h"
 
+#include "remotelogging.h"
+
 #include "remotecontroller.h"
 
 #include <QJsonObject>
@@ -36,7 +38,7 @@ OscEmitter::OscEmitter(RemoteController* controller, const QHostAddress& host, q
 {
     m_socket = new QUdpSocket(this);
     connect(controller, &RemoteController::event, this, &OscEmitter::onEvent);
-    qDebug() << "[RemoteControl] OSC emitter ->" << host.toString() << ":" << port;
+    qCDebug(lcRemoteControl) << "[RemoteControl] OSC emitter ->" << host.toString() << ":" << port;
 }
 
 void OscEmitter::send(const QByteArray& data)
