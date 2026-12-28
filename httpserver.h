@@ -71,6 +71,8 @@ private:
     void upgradeToWebSocket(QTcpSocket* socket, const HttpRequest& req);
     static void sendJson(QTcpSocket* socket, int code, const QByteArray& payload,
                          const QByteArray& extraHeaders = {});
+    static void sendBinary(QTcpSocket* socket, int code, const QByteArray& contentType,
+                           const QByteArray& payload);
     static void sendError(QTcpSocket* socket, int code, const QByteArray& message);
     static HttpRequest parseRequest(const QByteArray& raw, bool* ok);
 

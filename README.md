@@ -4,8 +4,17 @@ Headless fooyin plugin exposing playback control over HTTP REST + WebSocket and 
 
 ## Web UI
 
-`GET /` serves a self-contained control page (transport buttons, seek bar, volume,
-live updates over WebSocket). Open `http://<host>:8901/` in a browser.
+`GET /` serves a self-contained control page. Open `http://<host>:8901/` in a browser.
+
+- **Transport bar**: cover art, live position/seek, volume, shuffle — all updated
+  in real time over WebSocket
+- **Playlist tab**: per-playlist track list (infinite scroll, paginated by 200),
+  click a track to play it, the playing track is highlighted
+- **Bibliothèque tab**: miller-columns library browser (artists → albums → tracks)
+  with an artist filter; clicking a track plays its album (see `playalbum` above),
+  `+file` enqueues the album to the selected playlist instead
+- **Recherche tab**: debounced library search, click a result to play its album,
+  `+file` enqueues just that track
 
 ## HTTP API (default port `8901`)
 
@@ -16,7 +25,13 @@ All endpoints send `Access-Control-Allow-Origin: *` and answer `OPTIONS` preflig
 | GET | `/api/status` | `{state, position_ms, seekable, volume, playmode, playlist, track{...}}` |
 | GET | `/api/current` | Current track metadata |
 | GET | `/api/playlists` | All playlists `{name, index, tracks, active}` |
+| GET | `/api/playlist/tracks?playlist=&offset=&limit=` | Paginated playlist tracks (empty playlist = active, limit max 1000). Each entry carries `index` and a `playing` flag |
 | GET | `/api/library/search?q=&limit=` | Library search (title/artist/album/path, max 500) |
+| GET | `/api/library/artists` | Distinct library artists with album counts |
+| GET | `/api/library/albums?artist=` | Albums of an artist with year/track counts |
+| GET | `/api/library/tracks?artist=&album=` | Tracks of one album, ordered by disc/track number |
+| GET | `/api/artwork?path=` | Cover image bytes for a track path (embedded first, then cover/front/folder image files next to the track) |
+| GET | `/api/artwork/current` | Cover image of the current track (404 when none) |
 | GET/POST | `/api/player/<cmd>` | Commands below, args via query string or JSON body |
 | POST | `/api/command` | `{"cmd":"seek","args":{"ms":1000}}` or flat `{"cmd":"seek","ms":1000}` |
 
@@ -32,6 +47,24 @@ All endpoints send `Access-Control-Allow-Origin: *` and answer `OPTIONS` preflig
 | `volume` | `value` 0.0–1.0 | |
 | `playmode` | `mode` | `default`, `repeatplaylist`/`repeat`, `repeatalbum`, `repeattrack`, `shufflealbums`, `shuffletracks`/`shuffle`, `random` |
 | `playplaylist` | `name` | Switch active playlist and start playback |
+| `playindex` | `playlist`, `index` | Play the track at `index` in a playlist (empty playlist = active) |
+| `playalbum` | `artist`, `album`, `path` | Album-context playback, see below |
+| `playlistcreate` | `name` | Create a playlist |
+| `playlistdelete` | `name` | Delete a playlist |
+| `playlistrename` | `from`, `to` | Rename a playlist |
+| `playlistadd` | `playlist`, `path` or `paths` | Append library tracks (matched by filepath) to a playlist |
+| `playlistremove` | `playlist`, `index` or `indexes` | Remove tracks from a playlist |
+| `playlistclear` | `playlist` | Remove all tracks from a playlist |
+
+### Album-context playback (`playalbum` and the web UI)
+
+fooyin playback is playlist-centric — library content can only play inside a
+playlist. `playalbum` therefore maintains a dedicated **`Remote`** playlist:
+created on first use, its content is replaced by the album's tracks on every
+call, it becomes the active playlist, and playback starts at the track given by
+`path` (or the first track). This is what the web UI uses when you click a
+track in the library browser or the search results. Use `playlistadd` instead
+when you want to enqueue without disturbing the active playlist.
 
 ## WebSocket (`/ws`)
 

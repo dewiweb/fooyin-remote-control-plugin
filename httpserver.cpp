@@ -220,6 +220,46 @@ void HttpServer::handleRequest(QTcpSocket* socket, const HttpRequest& req)
                      .toJson(QJsonDocument::Compact));
         return;
     }
+    if(req.method == "GET" && req.path == "/api/playlist/tracks") {
+        const QString pl = QString::fromUtf8(req.query.value("playlist"));
+        const int offset = QString::fromUtf8(req.query.value("offset", "0")).toInt();
+        const int limit = QString::fromUtf8(req.query.value("limit", "200")).toInt();
+        sendJson(socket, 200,
+                 QJsonDocument(m_controller->playlistTracksJson(pl, std::max(0, offset), std::clamp(limit, 1, 1000)))
+                     .toJson(QJsonDocument::Compact));
+        return;
+    }
+    if(req.method == "GET" && req.path == "/api/library/artists") {
+        sendJson(socket, 200, QJsonDocument(m_controller->libraryArtistsJson()).toJson(QJsonDocument::Compact));
+        return;
+    }
+    if(req.method == "GET" && req.path == "/api/library/albums") {
+        const QString artist = QString::fromUtf8(req.query.value("artist"));
+        sendJson(socket, 200, QJsonDocument(m_controller->libraryAlbumsJson(artist)).toJson(QJsonDocument::Compact));
+        return;
+    }
+    if(req.method == "GET" && req.path == "/api/library/tracks") {
+        const QString artist = QString::fromUtf8(req.query.value("artist"));
+        const QString album = QString::fromUtf8(req.query.value("album"));
+        sendJson(socket, 200,
+                 QJsonDocument(m_controller->libraryTracksJson(artist, album)).toJson(QJsonDocument::Compact));
+        return;
+    }
+    if(req.method == "GET" && (req.path == "/api/artwork" || req.path == "/api/artwork/current")) {
+        QByteArray mime;
+        QByteArray data;
+        if(req.path == "/api/artwork/current") {
+            data = m_controller->artworkForCurrent(&mime);
+        } else {
+            data = m_controller->artworkForPath(QString::fromUtf8(req.query.value("path")), &mime);
+        }
+        if(data.isEmpty()) {
+            sendError(socket, 404, "no artwork");
+            return;
+        }
+        sendBinary(socket, 200, mime, data);
+        return;
+    }
     if((req.method == "POST" || req.method == "GET") && req.path.startsWith("/api/player/")) {
         const QString cmd = QString::fromUtf8(req.path.mid(qstrlen("/api/player/")));
         sendOk(m_controller->execute(cmd, argsFrom()));
@@ -242,53 +282,268 @@ void HttpServer::handleRequest(QTcpSocket* socket, const HttpRequest& req)
         sendJson(socket, 200,
                  QJsonDocument(QJsonObject{{u"endpoints"_s, QJsonArray::fromStringList({
                      u"GET /api/status"_s, u"GET /api/current"_s, u"GET /api/playlists"_s,
-                     u"GET /api/library/search?q=&limit="_s,
+                     u"GET /api/playlist/tracks?playlist=&offset=&limit="_s,
+                     u"GET /api/library/search?q=&limit="_s, u"GET /api/library/artists"_s,
+                     u"GET /api/library/albums?artist="_s, u"GET /api/library/tracks?artist=&album="_s,
+                     u"GET /api/artwork?path="_s, u"GET /api/artwork/current"_s,
                      u"POST /api/player/<cmd>"_s, u"POST /api/command"_s, u"WS /ws"_s})}})
                      .toJson(QJsonDocument::Compact));
         return;
     }
     if(req.method == "GET" && req.path == "/") {
-        static const QByteArray page{R"HTML(<!DOCTYPE html>
+        static const QByteArray page{R"HTML(
+<!DOCTYPE html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>fooyin remote</title><style>
-body{background:#18181c;color:#eee;font-family:sans-serif;max-width:480px;margin:2em auto;padding:0 1em}
-h2{font-size:1em;color:#888;font-weight:normal}
-#track{font-size:1.3em;font-weight:bold}#sub{color:#aaa;margin-bottom:1em}
-#bar{height:8px;background:#333;border-radius:4px;cursor:pointer;margin:1em 0}
-#fill{height:100%;width:0;background:#4a9;border-radius:4px}
-button{background:#2a2a33;color:#eee;border:0;border-radius:6px;padding:.8em 1.2em;font-size:1em;margin:.2em;cursor:pointer}
+:root{--bg:#18181c;--panel:#202027;--panel2:#2a2a33;--fg:#eee;--dim:#888;--accent:#4a9}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--fg);font-family:sans-serif;margin:0;padding:0;height:100vh;display:flex;flex-direction:column}
+#top{display:flex;gap:1em;padding:.8em 1em;background:var(--panel);align-items:center;flex-wrap:wrap}
+#art{width:96px;height:96px;border-radius:6px;background:var(--panel2);object-fit:cover;flex:none}
+#artdiv{width:96px;height:96px;flex:none;position:relative}
+#mid{flex:1;min-width:220px}
+#track{font-size:1.15em;font-weight:bold;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#sub{color:#aaa;font-size:.9em;margin-bottom:.4em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#bar{height:8px;background:#333;border-radius:4px;cursor:pointer;margin:.5em 0}
+#fill{height:100%;width:0;background:var(--accent);border-radius:4px}
+#times{font-size:.85em;color:#aaa}#state{color:var(--accent)}
+#ctrl{display:flex;align-items:center;gap:.2em}
+button{background:var(--panel2);color:var(--fg);border:0;border-radius:6px;padding:.55em .8em;font-size:1em;cursor:pointer}
 button:hover{background:#3a3a45}
-input[type=range]{width:100%}
-#state{color:#4a9}
+button.on{background:var(--accent);color:#111}
+#vol{width:110px}
+#tabs{display:flex;gap:.3em;padding:.4em 1em 0;background:var(--panel)}
+#tabs button{border-radius:6px 6px 0 0;padding:.5em 1.2em}
+#tabs button.on{background:var(--bg)}
+#main{flex:1;overflow:hidden;display:flex;flex-direction:column;padding:0 1em 1em}
+.page{flex:1;overflow-y:auto;display:none}
+.page.on{display:block}
+.cols{display:flex;flex:1;min-height:0;gap:.6em;padding-top:.6em}
+#page-lib.on{display:flex;flex-direction:column}
+#page-lib .tbin{flex:none}
+#col-artists,#col-albums,#col-tracks{min-height:0}
+.col{flex:1;overflow-y:auto;background:var(--panel);border-radius:6px;padding:.3em}
+.row{padding:.35em .5em;border-radius:4px;cursor:pointer;font-size:.92em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row:hover{background:var(--panel2)}
+.row.sel{background:#345;color:#fff}
+.row.playing{color:var(--accent);font-weight:bold}
+.row .dim{color:var(--dim);font-size:.85em}
+.row .idx{display:inline-block;width:2.2em;color:var(--dim);font-size:.8em}
+.plistrow{display:flex;align-items:center;gap:.4em}
+.plistrow .t{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.prow{padding:.3em .5em;border-radius:4px;display:flex;gap:.5em;align-items:center;cursor:pointer}
+.prow:hover{background:var(--panel2)}
+select,input[type=text]{background:var(--panel2);color:var(--fg);border:0;border-radius:6px;padding:.5em;font-size:1em}
+#plsel{margin:.6em 0}
+.tbin{padding:.6em 0;display:flex;gap:.5em}
+.mini{padding:.15em .5em;font-size:.8em}
+a.act{color:var(--accent);cursor:pointer;font-size:.85em;margin-left:.5em;text-decoration:none}
+#sentinel{height:30px}
+.empty{color:var(--dim);padding:1em;text-align:center}
 </style></head><body>
-<h2>fooyin remote</h2>
-<div id="track">—</div><div id="sub"></div>
-<div id="bar"><div id="fill"></div></div>
-<div><span id="pos">0:00</span> / <span id="dur">0:00</span> — <span id="state">?</span></div>
-<div><button onclick="cmd('prev')">⏮</button><button onclick="cmd('playpause')">⏯</button>
-<button onclick="cmd('stop')">⏹</button><button onclick="cmd('next')">⏭</button>
-<button onclick="cmd('random')">🔀</button></div>
-<div><input type="range" id="vol" min="0" max="100" oninput="vol(this.value)"></div>
+<div id="top">
+  <div id="artdiv"><img id="art" alt=""></div>
+  <div id="mid">
+    <div id="track">—</div><div id="sub"></div>
+    <div id="bar"><div id="fill"></div></div>
+    <div id="times"><span id="pos">0:00</span> / <span id="dur">0:00</span> — <span id="state">?</span></div>
+  </div>
+  <div id="ctrl">
+    <button onclick="cmd('prev')" title="Précédent">⏮</button>
+    <button onclick="cmd('playpause')" title="Lecture/Pause">⏯</button>
+    <button onclick="cmd('stop')" title="Stop">⏹</button>
+    <button onclick="cmd('next')" title="Suivant">⏭</button>
+    <button onclick="cmd('random')" title="Aléatoire">🔀</button>
+    <input type="range" id="vol" min="0" max="100">
+  </div>
+</div>
+<div id="tabs">
+  <button id="tab-pl" class="on" onclick="showTab('pl')">Playlist</button>
+  <button id="tab-lib" onclick="showTab('lib')">Bibliothèque</button>
+  <button id="tab-srch" onclick="showTab('srch')">Recherche</button>
+</div>
+<div id="main">
+  <div class="page on" id="page-pl">
+    <div class="tbin"><select id="plsel" onchange="plReload()"></select></div>
+    <div id="pllist"></div><div id="sentinel"></div>
+  </div>
+  <div class="page" id="page-lib">
+    <div class="tbin"><input type="text" id="artfilter" placeholder="Filtrer les artistes…" oninput="renderArtists()"></div>
+    <div class="cols">
+      <div class="col" id="col-artists"></div>
+      <div class="col" id="col-albums"></div>
+      <div class="col" id="col-tracks"></div>
+    </div>
+  </div>
+  <div class="page" id="page-srch">
+    <div class="tbin"><input type="text" id="srchinput" placeholder="Rechercher dans la bibliothèque…" style="flex:1"></div>
+    <div id="srchres"></div>
+  </div>
+</div>
 <script>
-const ws=new WebSocket('ws://'+location.host+'/ws');let dur=0,posS=0;
+const ws=new WebSocket('ws://'+location.host+'/ws');
+let dur=0,posS=0,curPath='',vol=0;
+let playlists=[],plSel='',plOffset=0,plTotal=0,plLoading=false;
+let libArtists=[],libAlbums=[],libTracks=[],selArtist='',selAlbum='';
 const fmt=s=>Math.floor(s/60)+':'+String(Math.floor(s%60)).padStart(2,'0');
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 function cmd(c){fetch('/api/player/'+c,{method:'POST'})}
-function vol(v){fetch('/api/player/volume?value='+(v/100),{method:'POST'})}
-function render(d){if(d.track&&d.track.title){document.getElementById('track').textContent=d.track.title;
-document.getElementById('sub').textContent=[d.track.artist,d.track.album].filter(Boolean).join(' — ');
-dur=(d.track.duration_ms||0)/1000;document.getElementById('dur').textContent=fmt(dur);}
-document.getElementById('state').textContent=d.state;
-if(d.volume!==undefined)document.getElementById('vol').value=Math.round(d.volume*100);}
-ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.event==='hello'){render(m.data);posS=(m.data.position_ms||0)/1000}
-else if(m.event==='state'){document.getElementById('state').textContent=m.data.state}
-else if(m.event==='track'){render({track:m.data,state:document.getElementById('state').textContent})}
-else if(m.event==='position'){posS=m.data.seconds} else if(m.event==='volume'){document.getElementById('vol').value=Math.round(m.data.volume*100)}};
+function api(cmdName,args){fetch('/api/command',{method:'POST',headers:{'Content-Type':'application/json'},
+body:JSON.stringify(Object.assign({cmd:cmdName},args||{}))})}
+document.getElementById('vol').oninput=e=>{fetch('/api/player/volume?value='+(e.target.value/100),{method:'POST'})};
+
+function render(d){
+ if(d.track&&d.track.title){document.getElementById('track').textContent=d.track.title;
+ document.getElementById('sub').textContent=[d.track.artist,d.track.album].filter(Boolean).join(' — ');
+ dur=(d.track.duration_ms||0)/1000;document.getElementById('dur').textContent=fmt(dur);
+ curPath=d.track.path||'';
+ document.getElementById('art').src=curPath?('/api/artwork?path='+encodeURIComponent(curPath)):'';
+ }
+ if(d.state)document.getElementById('state').textContent=d.state;
+ if(d.volume!==undefined){vol=d.volume;document.getElementById('vol').value=Math.round(d.volume*100)}
+}
+ws.onmessage=e=>{const m=JSON.parse(e.data);
+ if(m.event==='hello'){render(m.data);posS=(m.data.position_ms||0)/1000}
+ else if(m.event==='state'){document.getElementById('state').textContent=m.data.state}
+ else if(m.event==='track'){render({track:m.data});markPlaying()}
+ else if(m.event==='position'){posS=m.data.seconds}
+ else if(m.event==='volume'){vol=m.data.volume;document.getElementById('vol').value=Math.round(m.data.volume*100)}
+ else if(m.event==='library'){loadArtists()}
+};
 setInterval(()=>{if(document.getElementById('state').textContent==='playing')posS++;
 document.getElementById('pos').textContent=fmt(posS);
 document.getElementById('fill').style.width=dur?Math.min(100,posS/dur*100)+'%':'0'},1000);
 document.getElementById('bar').onclick=e=>{if(!dur)return;
-const r=e.currentTarget.getBoundingClientRect();fetch('/api/player/seek?ms='+Math.round((e.clientX-r.left)/r.width*dur*1000),{method:'POST'})};
-</script></body></html>)HTML"};
+const r=e.currentTarget.getBoundingClientRect();
+const ms=Math.round((e.clientX-r.left)/r.width*dur*1000);
+fetch('/api/player/seek?ms='+ms,{method:'POST'});posS=ms/1000};
+
+/* ---------- onglets ---------- */
+function showTab(t){
+ for(const x of['pl','lib','srch']){document.getElementById('tab-'+x).classList.toggle('on',x===t);
+ document.getElementById('page-'+x).classList.toggle('on',x===t)}
+ if(t==='pl'&&!plSel)loadPlaylists();
+ if(t==='lib'&&!libArtists.length)loadArtists();
+}
+
+/* ---------- playlist ---------- */
+async function loadPlaylists(){
+ const d=await(await fetch('/api/playlists')).json();playlists=d.playlists;
+ const sel=document.getElementById('plsel');sel.innerHTML='';
+ for(const p of playlists){const o=document.createElement('option');o.value=p.name;
+ o.textContent=p.name+(p.active?' ●':'')+' ('+p.tracks+')';if(p.active)o.selected=true;sel.appendChild(o)}
+ const act=playlists.find(p=>p.active);plSel=act?act.name:(playlists[0]?.name||'');
+ plReload();
+}
+async function plReload(){
+ plOffset=0;document.getElementById('pllist').innerHTML='';
+ plSel=document.getElementById('plsel').value||plSel;
+ await plMore();
+}
+async function plMore(){
+ if(plLoading||!plSel)return;if(plTotal&&plOffset>=plTotal)return;
+ plLoading=true;
+ const d=await(await fetch('/api/playlist/tracks?playlist='+encodeURIComponent(plSel)+'&offset='+plOffset+'&limit=200')).json();
+ plTotal=d.total||0;plOffset+=d.tracks.length;
+ const list=document.getElementById('pllist');
+ for(const t of d.tracks){
+  const div=document.createElement('div');
+  div.className='prow'+(t.playing?' playing':'');div.dataset.index=t.index;
+  div.innerHTML='<span class="idx">'+(t.index+1)+'</span><span class="t">'+esc(t.title)+'</span>'+
+  '<span class="dim">'+esc(t.artist||'')+'</span><span class="dim">'+fmt((t.duration_ms||0)/1000)+'</span>';
+  div.onclick=()=>api('playindex',{playlist:plSel,index:t.index});
+  list.appendChild(div);
+ }
+ plLoading=false;
+}
+new IntersectionObserver(es=>{if(es[0].isIntersecting)plMore()},{root:document.getElementById('page-pl')}).observe(document.getElementById('sentinel'));
+function markPlaying(){
+ document.querySelectorAll('#pllist .prow').forEach(r=>{
+  const t=r.querySelector('.t');
+  r.classList.toggle('playing',t&&t.textContent===document.getElementById('track').textContent);
+ });
+}
+
+/* ---------- bibliothèque ---------- */
+async function loadArtists(){
+ const d=await(await fetch('/api/library/artists')).json();
+ libArtists=d.artists.sort((a,b)=>a.name.localeCompare(b.name));renderArtists();
+}
+function renderArtists(){
+ const f=(document.getElementById('artfilter').value||'').toLowerCase();
+ const col=document.getElementById('col-artists');col.innerHTML='';
+ for(const a of libArtists){
+  if(f&&!a.name.toLowerCase().includes(f))continue;
+  const div=document.createElement('div');div.className='row'+(a.name===selArtist?' sel':'');
+  div.innerHTML=esc(a.name)+' <span class="dim">('+a.albums+')</span>';
+  div.onclick=()=>{selArtist=a.name;selAlbum='';renderArtists();loadAlbums(a.name);
+  document.getElementById('col-tracks').innerHTML=''};
+  col.appendChild(div);
+ }
+ if(!col.children.length)col.innerHTML='<div class="empty">aucun artiste</div>';
+}
+async function loadAlbums(artist){
+ const d=await(await fetch('/api/library/albums?artist='+encodeURIComponent(artist))).json();
+ libAlbums=d.albums.sort((a,b)=>(a.year||9999)-(b.year||9999)||a.name.localeCompare(b.name));
+ const col=document.getElementById('col-albums');col.innerHTML='';
+ for(const al of libAlbums){
+  const div=document.createElement('div');div.className='row'+(al.name===selAlbum?' sel':'');
+  div.innerHTML=esc(al.name)+' <span class="dim">'+(al.year||'')+' · '+al.tracks+'p</span>'+
+  '<a class="act" data-enq>+file</a>';
+  div.onclick=e=>{
+   if(e.target.dataset.enq!==undefined&&e.target.classList.contains('act')){
+    enqueueAlbum(artist,al.name);return}
+   selAlbum=al.name;loadAlbums(artist);loadLibTracks(artist,al.name);
+  };
+  col.appendChild(div);
+ }
+}
+async function loadLibTracks(artist,album){
+ const d=await(await fetch('/api/library/tracks?artist='+encodeURIComponent(artist)+'&album='+encodeURIComponent(album))).json();
+ libTracks=d.tracks;
+ const col=document.getElementById('col-tracks');col.innerHTML='';
+ for(const t of libTracks){
+  const div=document.createElement('div');div.className='row';
+  div.innerHTML='<span class="idx">'+esc(t.track||'')+'</span>'+esc(t.title)+
+  ' <span class="dim">'+fmt((t.duration_ms||0)/1000)+'</span>';
+  div.title='Lecture album';
+  div.onclick=()=>api('playalbum',{artist:artist,album:album,path:t.path});
+  col.appendChild(div);
+ }
+}
+function enqueueAlbum(artist,album){
+ fetch('/api/library/tracks?artist='+encodeURIComponent(artist)+'&album='+encodeURIComponent(album))
+ .then(r=>r.json()).then(d=>{api('playlistadd',{playlist:plSel,paths:d.tracks.map(t=>t.path)});
+ alert(d.tracks.length+' pistes ajoutées à « '+plSel+' »')});
+}
+
+/* ---------- recherche ---------- */
+let srchTimer=0;
+document.getElementById('srchinput').oninput=e=>{
+ clearTimeout(srchTimer);
+ const q=e.target.value.trim();
+ srchTimer=setTimeout(async()=>{
+  if(!q){document.getElementById('srchres').innerHTML='';return}
+  const d=await(await fetch('/api/library/search?q='+encodeURIComponent(q)+'&limit=100')).json();
+  const res=document.getElementById('srchres');res.innerHTML='';
+  for(const t of d.tracks){
+   const div=document.createElement('div');div.className='prow';
+   div.innerHTML='<span class="t">'+esc(t.title)+'</span><span class="dim">'+esc([t.artist,t.album].filter(Boolean).join(' — '))+'</span>'+
+   '<a class="act" data-add>+file</a>';
+   div.onclick=ev=>{
+    if(ev.target.dataset.add!==undefined&&ev.target.classList.contains('act')){
+     api('playlistadd',{playlist:plSel,path:t.path});return}
+    if(t.albumartist||t.artist)api('playalbum',{artist:t.albumartist||t.artist,album:t.album,path:t.path});
+   };
+   res.appendChild(div);
+  }
+  if(!res.children.length)res.innerHTML='<div class="empty">aucun résultat</div>';
+ },300);
+};
+
+loadPlaylists();
+</script></body></html>
+)HTML"};
         QByteArray response;
         response += "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n";
         response += "Content-Length: " + QByteArray::number(page.size()) + "\r\n";
@@ -311,6 +566,21 @@ void HttpServer::sendJson(QTcpSocket* socket, int code, const QByteArray& payloa
     response += "Content-Type: application/json\r\n";
     response += "Access-Control-Allow-Origin: *\r\n";
     response += extraHeaders;
+    response += "Content-Length: " + QByteArray::number(payload.size()) + "\r\n";
+    response += "Connection: close\r\n\r\n";
+    response += payload;
+    socket->write(response);
+    socket->disconnectFromHost();
+}
+
+void HttpServer::sendBinary(QTcpSocket* socket, int code, const QByteArray& contentType, const QByteArray& payload)
+{
+    QByteArray response;
+    response += "HTTP/1.1 " + QByteArray::number(code) + " OK\r\n";
+    response += "Content-Type: " + contentType + "\r\n";
+    response += "Access-Control-Allow-Origin: *\r\n";
+    // Artwork is immutable enough within a session — let UIs cache aggressively.
+    response += "Cache-Control: max-age=3600\r\n";
     response += "Content-Length: " + QByteArray::number(payload.size()) + "\r\n";
     response += "Connection: close\r\n\r\n";
     response += payload;

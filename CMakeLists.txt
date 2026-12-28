@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.14)
 
 project(
     remotecontrolplugin
-    VERSION 0.2.0
+    VERSION 0.3.0
     DESCRIPTION "HTTP + WebSocket + OSC remote control plugin for Fooyin"
     HOMEPAGE_URL "https://github.com/dewiweb/fooyin-remote-control-plugin"
     LANGUAGES CXX
