@@ -70,6 +70,8 @@ private:
     static QString playModeString(Fooyin::Playlist::PlayModes mode);
     QJsonObject trackJson(const Fooyin::Track& track) const;
 
+    double m_preMuteVolume{0.0};
+
     Fooyin::PlayerController* m_player{nullptr};
     Fooyin::PlaylistHandler* m_playlists{nullptr};
     Fooyin::MusicLibrary* m_library{nullptr};

@@ -19,21 +19,19 @@
 
 #include "remotecontroller.h"
 
+#include <core/coresettings.h>
 #include <core/library/musiclibrary.h>
 #include <core/player/playercontroller.h>
 #include <core/playlist/playlisthandler.h>
 #include <core/track.h>
 #include <utils/settings/settingsmanager.h>
 
+#include <QFileInfo>
 #include <QJsonArray>
 
 #include <algorithm>
 
 using namespace Qt::StringLiterals;
-
-namespace {
-constexpr auto VolumeKey = "Engine/OutputVolume"; // core-registered setting
-} // namespace
 
 RemoteController::RemoteController(const Fooyin::CorePluginContext& context, QObject* parent)
     : QObject{parent}
@@ -50,9 +48,11 @@ RemoteController::RemoteController(const Fooyin::CorePluginContext& context, QOb
             [this](const Fooyin::Track&) { emit event(u"track"_s, currentTrackJson()); });
     connect(m_player, &Fooyin::PlayerController::positionChangedSeconds, this,
             [this](uint64_t seconds) { emit event(u"position"_s, {{u"seconds"_s, static_cast<double>(seconds)}}); });
-    // Volume lives in a core-registered setting — subscribers get the new value.
-    m_settings->subscribe(QLatin1String{VolumeKey}, this, [this](const QVariant& value) {
-        emit event(u"volume"_s, {{u"volume"_s, value.toDouble()}});
+    // Volume lives in a core-registered, Double-typed setting. The typed enum-key
+    // subscribe is required: typed entries never emit settingChangedVariant, so a
+    // string-key subscribe would never fire.
+    m_settings->subscribe<Fooyin::Settings::Core::OutputVolume>(this, [this](double value) {
+        emit event(u"volume"_s, {{u"volume"_s, value}});
     });
 }
 
@@ -111,7 +111,17 @@ QString RemoteController::execute(const QString& command, const QVariantMap& arg
     }
     else if(cmd == "volumeup"_L1)   setVolume(volume() + 0.05);
     else if(cmd == "volumedown"_L1) setVolume(volume() - 0.05);
-    else if(cmd == "mute"_L1)       setVolume(0.0);
+    else if(cmd == "mute"_L1) {
+        // Toggle semantics: remember the pre-mute level so a second mute restores it.
+        const double current = volume();
+        if(current > 0.0) {
+            m_preMuteVolume = current;
+            setVolume(0.0);
+        } else {
+            setVolume(m_preMuteVolume > 0.0 ? m_preMuteVolume : 1.0);
+            m_preMuteVolume = 0.0;
+        }
+    }
     else if(cmd == "playmode"_L1) {
         static const QHash<QString, Fooyin::Playlist::PlayModes> modes = {
             {u"default"_s, Fooyin::Playlist::Default},
@@ -145,8 +155,14 @@ QJsonObject RemoteController::trackJson(const Fooyin::Track& track) const
     if(!track.isValid()) {
         return {};
     }
+    // Untagged files have an empty title — fall back to the filename like
+    // fooyin's playlist does, so remote UIs have something meaningful to show.
+    QString title = track.title();
+    if(title.isEmpty()) {
+        title = QFileInfo{track.filepath()}.completeBaseName();
+    }
     return {
-        {u"title"_s,       track.title()},
+        {u"title"_s,       title},
         {u"artist"_s,      track.artist()},
         {u"album"_s,       track.album()},
         {u"albumartist"_s, track.albumArtist()},
@@ -213,10 +229,10 @@ QJsonObject RemoteController::statusJson() const
 
 double RemoteController::volume() const
 {
-    return m_settings->value(QLatin1String{VolumeKey}).toDouble();
+    return m_settings->value<Fooyin::Settings::Core::OutputVolume>();
 }
 
 void RemoteController::setVolume(double volume)
 {
-    m_settings->set(QLatin1String{VolumeKey}, std::clamp(volume, 0.0, 1.0));
+    m_settings->set<Fooyin::Settings::Core::OutputVolume>(std::clamp(volume, 0.0, 1.0));
 }
