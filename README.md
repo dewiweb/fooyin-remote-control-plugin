@@ -26,7 +26,7 @@ All endpoints send `Access-Control-Allow-Origin: *` and answer `OPTIONS` preflig
 |---------|------|-------|
 | `play` `pause` `playpause` `stop` | — | |
 | `next` `prev` `random` `nextalbum` `prevalbum` | — | |
-| `volumeup` `volumedown` `mute` | — | ±5% / 0.0 |
+| `volumeup` `volumedown` `mute` | — | ±5% / toggle (mute remembers the previous level; use `volume 0` for a hard zero) |
 | `seek` | `ms` ≥ 0 | Absolute position |
 | `seekforward` `seekbackward` | `ms` (default 10000) | Relative seek |
 | `volume` | `value` 0.0–1.0 | |
@@ -70,12 +70,50 @@ Settings are read at plugin load — restart fooyin after changing them.
 
 ## Build
 
+**ABI note**: fooyin 0.16.x requires plugin IID `org.fooyin.fooyin.plugin/2`.
+The plugin picks the IID up from the SDK headers (`FOOYIN_PLUGIN_IID`), so it
+must be compiled against headers matching the target fooyin — a binary built
+against 0.12.x headers is rejected by 0.16.x at load time.
+
 ```bash
-cmake -S . -B build -G Ninja -DCMAKE_PREFIX_PATH=/home/dewi/newhome/fooyin-dev
+./scripts/build.sh --install
+```
+
+The script builds against the exact-commit SDK in `$FOOYIN_SDK` (default
+`/home/dewi/newhome/fooyin-0.16.2-dev`, built from fooyin commit `400c61be7`)
+and installs to `~/.local/lib/fooyin/plugins/` with the RUNPATH retargeted to
+the package runtime (`/usr/lib/fooyin`).
+
+Manual equivalent:
+
+```bash
+cmake -S . -B build -G Ninja -DCMAKE_PREFIX_PATH=/home/dewi/newhome/fooyin-0.16.2-dev
 cmake --build build
 cp build/fyplugin_remotecontrolplugin.so ~/.local/lib/fooyin/plugins/
-patchelf --set-rpath '/home/dewi/newhome/fooyin-dev/lib/fooyin:/app/lib/fooyin' \
+patchelf --set-rpath '/usr/lib/fooyin' \
     ~/.local/lib/fooyin/plugins/fyplugin_remotecontrolplugin.so
 ```
+
+## Debugging
+
+Plugin logs use the Qt logging category `fy.remotecontrol` (info level by
+default). For verbose output:
+
+```bash
+QT_LOGGING_RULES='fy.remotecontrol.debug=true' fooyin
+```
+
+## Notes & limitations
+
+- HTTP request bodies must use `Content-Length` — chunked transfer encoding is
+  not supported (fine for curl/fetch with small JSON bodies).
+- HTTP connections idle for more than 30 s are closed; WebSocket peers are not
+  affected.
+- WebSocket messages are capped (1 MiB per frame, 4 MiB per reassembled
+  message); oversized peers are dropped.
+- There is no authentication. Anyone who can reach the HTTP port can control
+  playback and read library metadata (including file paths). Bind to
+  `127.0.0.1` (`RemoteControl/HttpBind`) or firewall the port if the machine is
+  not on a trusted network.
 
 oscpack (MIT) is vendored under `third_party/oscpack`.
