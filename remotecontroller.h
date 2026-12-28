@@ -21,9 +21,12 @@
 
 #include <core/player/playerdefs.h>
 #include <core/plugins/coreplugincontext.h>
+#include <core/track.h>
 
 #include <QJsonObject>
 #include <QObject>
+
+#include <memory>
 
 /*!
  * Shared command dispatcher: HTTP and OSC both translate their requests into
@@ -55,8 +58,22 @@ public:
     QJsonObject currentTrackJson() const;
     /*! All playlists (name, index, track count, active flag). */
     QJsonObject playlistsJson() const;
+    /*! Paginated tracks of a playlist (empty name = active playlist). */
+    QJsonObject playlistTracksJson(const QString& playlistName, int offset, int limit) const;
     /*! Metadata of the tracks whose title/artist/album/path contain @p query. */
     QJsonObject librarySearchJson(const QString& query, int limit = 50) const;
+
+    /*! Library browser: distinct artist names with album counts. */
+    QJsonObject libraryArtistsJson() const;
+    /*! Library browser: albums of @p artist with year/track counts. */
+    QJsonObject libraryAlbumsJson(const QString& artist) const;
+    /*! Library browser: tracks of one album, ordered by disc/track number. */
+    QJsonObject libraryTracksJson(const QString& artist, const QString& album) const;
+
+    /*! Artwork bytes for a library/playlist track path (empty when none). Sets @p mime. */
+    QByteArray artworkForPath(const QString& path, QByteArray* mime);
+    /*! Artwork bytes for the current track (empty when none). Sets @p mime. */
+    QByteArray artworkForCurrent(QByteArray* mime);
 
     double volume() const;
     void setVolume(double volume);
@@ -70,10 +87,23 @@ private:
     static QString playModeString(Fooyin::Playlist::PlayModes mode);
     QJsonObject trackJson(const Fooyin::Track& track) const;
 
+    static QString displayTitle(const Fooyin::Track& track);
+    void invalidateLibraryIndex();
+    void buildLibraryIndex() const;
+
     double m_preMuteVolume{0.0};
+
+    // Library browser cache: artist -> album -> tracks ordered by disc/track.
+    // Rebuilt lazily after any library change signal.
+    mutable bool m_libraryIndexDirty{true};
+    mutable QHash<QString, QHash<QString, Fooyin::TrackList>> m_libraryIndex;
+
+    // Artwork cache keyed by track filepath; presence = cached, empty = no cover.
+    QHash<QString, QByteArray> m_artworkCache;
 
     Fooyin::PlayerController* m_player{nullptr};
     Fooyin::PlaylistHandler* m_playlists{nullptr};
     Fooyin::MusicLibrary* m_library{nullptr};
     Fooyin::SettingsManager* m_settings{nullptr};
+    std::shared_ptr<Fooyin::AudioLoader> m_audioLoader;
 };
